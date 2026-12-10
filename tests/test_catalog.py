@@ -241,6 +241,10 @@ def test_compare_fetches_warm_up_history_before_the_window(tmp_path):
     by_id = {r.entry.bot_id: r for r in results}
     lead = warmup_ms(by_id["filtered"].entry.config)
     assert lead == 501 * 3_600_000 > warmup_ms(by_id["plain"].entry.config) == 200 * 3_600_000
-    assert seen[0] == since - lead and len(seen) == 1
+    # One download of the shared series, starting early enough for the bot that needs
+    # the most warm-up. (Its second request is that download paging forward; this venue
+    # ignores `since` and repeats the page, which ends the paging.)
+    assert seen[0] == since - lead
+    assert len(seen) == 2 and seen[1] > seen[0]
     # Both bots trade only the requested window (50 of the 300 candles), warm from bar one.
     assert all(r.result.bars == 50 and r.result.start_ts == since for r in results)
