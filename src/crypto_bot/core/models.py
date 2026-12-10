@@ -47,7 +47,7 @@ class PositionSide(str, Enum):
     SHORT = "short"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Candle:
     """A single OHLCV bar. ``timestamp`` is epoch milliseconds (ccxt convention).
 
