@@ -26,6 +26,7 @@ ordering. No order-book depth is modelled.
 from __future__ import annotations
 
 import logging
+import time
 from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -385,9 +386,18 @@ def fetch_history(
     since_ms: int,
     until_ms: int | None = None,
     page_size: int = 1000,
+    now_ms: int | None = None,
 ) -> list[Candle]:
-    """Download candles from ``since_ms`` forward, paginating until ``until_ms`` (or now)."""
+    """Download candles from ``since_ms`` forward, paginating until ``until_ms`` (or now).
+
+    A page shorter than ``page_size`` is *not* the end of history: venues cap a request
+    below 1000 candles (Coinbase at 300, Kraken at 720) and ccxt clamps the limit
+    silently, so stopping there fetched a single page. Paging ends on an empty or stale
+    page, or once the next candle would start after ``until_ms`` / ``now_ms`` (default:
+    the current time).
+    """
     tf_ms = m.timeframe_to_ms(timeframe)
+    end_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     out: list[Candle] = []
     cursor = since_ms
     while True:
@@ -402,7 +412,7 @@ def fetch_history(
         if until_ms is not None and out[-1].timestamp >= until_ms:
             out = [c for c in out if c.timestamp <= until_ms]
             break
-        if len(batch) < page_size:
-            break
         cursor = out[-1].timestamp + tf_ms
+        if cursor > end_ms:
+            break  # caught up: the next candle has not started yet
     return out

@@ -175,9 +175,55 @@ class _PagedExchange:
 def test_fetch_history_paginates_without_duplicates():
     history = _candles(list(range(250)))
     exchange = _PagedExchange(history)
-    out = fetch_history(exchange, "BTC/USDT", "1h", history[0].timestamp, page_size=100)
+    out = fetch_history(
+        exchange, "BTC/USDT", "1h", history[0].timestamp, page_size=100,
+        now_ms=history[-1].timestamp,
+    )
     assert [c.timestamp for c in out] == [c.timestamp for c in history]
-    assert exchange.calls == 3  # 100 + 100 + 50
+    assert exchange.calls == 3  # 100 + 100 + 50, then caught up with "now"
+
+
+class _CappedExchange(_PagedExchange):
+    """A venue that returns at most `cap` candles whatever limit is asked for, the way
+    ccxt clamps Coinbase to 300 and Kraken to 720."""
+
+    def __init__(self, candles, cap):
+        super().__init__(candles)
+        self.cap = cap
+
+    def fetch_candles(self, symbol, timeframe, limit=200, since=None):
+        return super().fetch_candles(symbol, timeframe, min(limit, self.cap), since)
+
+
+def test_fetch_history_keeps_paging_when_the_venue_caps_pages_below_page_size():
+    history = _candles(list(range(1000)))
+    exchange = _CappedExchange(history, cap=300)
+    out = fetch_history(exchange, "BTC/USDT", "1h", history[0].timestamp, page_size=1000)
+    assert [c.timestamp for c in out] == [c.timestamp for c in history]
+    assert exchange.calls == 5  # 300 + 300 + 300 + 100, then an empty page
+
+
+def test_fetch_history_stops_once_it_reaches_the_present_without_an_extra_call():
+    history = _candles(list(range(650)))
+    exchange = _CappedExchange(history, cap=300)
+    # The last candle is the one forming "now": the next one has not started yet.
+    out = fetch_history(
+        exchange, "BTC/USDT", "1h", history[0].timestamp,
+        now_ms=history[-1].timestamp + HOUR_MS // 2,
+    )
+    assert len(out) == 650
+    assert exchange.calls == 3  # 300 + 300 + 50; no fourth, empty request
+
+
+def test_fetch_history_defaults_now_to_the_wall_clock(monkeypatch):
+    history = _candles(list(range(10)))
+    exchange = _CappedExchange(history, cap=4)
+    monkeypatch.setattr(
+        "crypto_bot.backtest.engine.time.time", lambda: history[5].timestamp / 1000
+    )
+    out = fetch_history(exchange, "BTC/USDT", "1h", history[0].timestamp)
+    assert [c.timestamp for c in out] == [c.timestamp for c in history[:8]]
+    assert exchange.calls == 2  # 4 + 4 reaches past "now", so paging stops
 
 
 # ── end-to-end replay ────────────────────────────────────────────────────────
