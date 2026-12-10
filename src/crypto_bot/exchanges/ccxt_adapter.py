@@ -184,6 +184,20 @@ class CCXTAdapter(ExchangeAdapter):
         except ccxt.BaseError as exc:
             raise ExchangeError(f"cancel_order failed on {self.name}: {exc}") from exc
 
+    def tradable_amount(self, symbol: str, amount: float) -> float:
+        """``amount`` truncated to the venue's amount step; 0.0 if it is below one step.
+
+        Anything other than ccxt's "below the minimum precision" answer (markets not
+        loaded, an unknown symbol) returns ``amount`` unchanged: the caller writes off a
+        position only on a definite "too small to trade", never on an unknown.
+        """
+        try:
+            return float(self.client.amount_to_precision(symbol, amount))
+        except ccxt.InvalidOrder:
+            return 0.0
+        except Exception:
+            return amount
+
     def close(self) -> None:
         closer = getattr(self.client, "close", None)
         if callable(closer):
@@ -195,12 +209,7 @@ class CCXTAdapter(ExchangeAdapter):
     @staticmethod
     def _parse_order(raw: dict, request: OrderRequest) -> Order:
         status = _CCXT_STATUS.get(str(raw.get("status")).lower(), OrderStatus.OPEN)
-        fee = 0.0
-        fee_obj = raw.get("fee")
-        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
-            fee = float(fee_obj["cost"])
-        elif raw.get("fees"):
-            fee = sum(float(f.get("cost", 0) or 0) for f in raw["fees"])
+        fee, base_fee = _split_fees(raw, raw.get("symbol") or request.symbol)
         return Order(
             symbol=raw.get("symbol", request.symbol),
             side=request.side,
@@ -210,7 +219,36 @@ class CCXTAdapter(ExchangeAdapter):
             filled=float(raw.get("filled") or 0.0),
             average_price=float(raw["average"]) if raw.get("average") else raw.get("price"),
             fee=fee,
+            base_fee=base_fee,
             id=str(raw.get("id")) if raw.get("id") is not None else None,
             timestamp=int(raw.get("timestamp") or 0),
             info=raw,
         )
+
+
+def _split_fees(raw: dict, symbol: str) -> tuple[float, float]:
+    """``(quote_fee, base_fee)`` of a ccxt order, sorted by the currency each was paid in.
+
+    Treating every fee as quote currency mis-books spot buys on venues that charge the
+    fee in the coin received: the ledger would then hold more coin than the account,
+    and the full-size sell that closes the position (a stop-loss included) would be
+    refused for insufficient balance. Fees paid in a third currency (an exchange-token
+    discount such as BNB) touch neither the position nor the quote cash, so they are
+    left out. A fee with no currency is assumed to be quote, as before.
+    """
+    fee_obj = raw.get("fee")
+    if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+        entries = [fee_obj]
+    else:
+        entries = [f for f in raw.get("fees") or [] if isinstance(f, dict)]
+    base, _, rest = symbol.partition("/")
+    quote, _, settle = rest.partition(":")
+    in_quote = in_base = 0.0
+    for entry in entries:
+        cost = float(entry.get("cost") or 0.0)
+        currency = entry.get("currency")
+        if currency is None or currency in (quote, settle):
+            in_quote += cost
+        elif currency == base:
+            in_base += cost
+    return in_quote, in_base

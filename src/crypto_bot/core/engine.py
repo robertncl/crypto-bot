@@ -362,6 +362,24 @@ class Engine:
             reason=reason if fraction >= 1.0 else f"{reason} [{fraction:.0%} of position]",
         )
         self._submit(request)
+        if fraction >= 1.0:
+            self._write_off_dust(symbol)
+
+    def _write_off_dust(self, symbol: str) -> None:
+        """Forget a remnant a full close left behind that is too small to ever sell.
+
+        Venues truncate an order to their amount step, so a position sized by a fill net
+        of a base-currency fee closes to a sliver below one step. Kept on the books it
+        would block re-entry ("already holding") and retry an unsellable exit every poll.
+        """
+        position = self.portfolio.positions.get(symbol)
+        if position is None or self.exchange.tradable_amount(symbol, position.amount) > 0:
+            return
+        self.portfolio.positions.pop(symbol)
+        self.log.info(
+            "%s: wrote off %.10g left after the close (below the venue's amount step)",
+            symbol, position.amount,
+        )
 
     def _submit(self, request: OrderRequest) -> Order | None:
         assert self.broker is not None, "engine has no broker configured"

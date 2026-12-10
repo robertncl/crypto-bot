@@ -411,3 +411,70 @@ def test_base_adapter_reports_unknown_leverage():
     from crypto_bot.exchanges.base import ExchangeAdapter
 
     assert ExchangeAdapter.fetch_leverage(None, "BTC/USDT:USDT") is None
+
+
+# -- fee currency ------------------------------------------------------------------
+# Binance/Bybit spot take a buy's fee out of the coin received. Booking it as quote
+# currency would leave the ledger holding more coin than the account.
+
+
+@pytest.mark.parametrize(
+    "raw_fees,expected",
+    [
+        ({"fee": {"cost": 0.5, "currency": "USDT"}}, (0.5, 0.0)),
+        ({"fee": {"cost": 0.001, "currency": "BTC"}}, (0.0, 0.001)),
+        ({"fee": {"cost": 0.02, "currency": "BNB"}}, (0.0, 0.0)),  # third currency
+        ({"fee": {"cost": 0.5}}, (0.5, 0.0)),  # no currency: assumed quote, as before
+        (
+            {"fees": [{"cost": 0.1, "currency": "USDT"}, {"cost": 0.002, "currency": "BTC"},
+                      {"cost": 0.03, "currency": "BNB"}, {"cost": None}, "junk"]},
+            (0.1, 0.002),
+        ),
+    ],
+)
+def test_parse_order_sorts_fees_by_currency(raw_fees, expected):
+    request = OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=1.0)
+    raw = {"status": "closed", "filled": 1.0, "average": 100.0, **raw_fees}
+    order = CCXTAdapter._parse_order(raw, request)
+    assert (order.fee, order.base_fee) == pytest.approx(expected)
+
+
+def test_parse_order_treats_the_settle_currency_of_a_perp_as_quote():
+    request = OrderRequest(symbol="BTC/USDT:USDC", side=OrderSide.SELL, amount=1.0)
+    raw = {"status": "closed", "filled": 1.0, "average": 100.0,
+           "fee": {"cost": 0.4, "currency": "USDC"}}
+    order = CCXTAdapter._parse_order(raw, request)
+    assert (order.fee, order.base_fee) == (0.4, 0.0)
+
+
+def test_tradable_amount_truncates_to_the_venue_step(fake_venue, monkeypatch):
+    adapter = CCXTAdapter(fake_venue)
+    monkeypatch.setattr(adapter.client, "amount_to_precision", lambda s, a: "0.00122",
+                        raising=False)
+    assert adapter.tradable_amount("BTC/USDT", 0.00122877) == 0.00122
+
+
+def test_tradable_amount_is_zero_below_one_step(fake_venue, monkeypatch):
+    adapter = CCXTAdapter(fake_venue)
+
+    def below_step(symbol, amount):
+        raise ccxt.InvalidOrder("amount must be greater than minimum amount precision")
+
+    monkeypatch.setattr(adapter.client, "amount_to_precision", below_step, raising=False)
+    assert adapter.tradable_amount("BTC/USDT", 0.0000087) == 0.0
+
+
+def test_tradable_amount_keeps_the_amount_when_it_cannot_tell(fake_venue, monkeypatch):
+    adapter = CCXTAdapter(fake_venue)
+
+    def no_markets(symbol, amount):
+        raise ccxt.BadSymbol("markets not loaded")
+
+    monkeypatch.setattr(adapter.client, "amount_to_precision", no_markets, raising=False)
+    assert adapter.tradable_amount("BTC/USDT", 0.5) == 0.5
+
+
+def test_base_adapter_treats_every_amount_as_tradable():
+    from crypto_bot.exchanges.base import ExchangeAdapter
+
+    assert ExchangeAdapter.tradable_amount(None, "BTC/USDT", 1e-12) == 1e-12
