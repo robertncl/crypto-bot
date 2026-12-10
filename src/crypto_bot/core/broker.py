@@ -118,6 +118,8 @@ class LiveBroker(Broker):
             order.average_price = self.exchange.fetch_last_price(request.symbol)
         if order.filled == 0 and order.is_filled:
             order.filled = order.amount
+        if order.is_filled and order.base_fee:
+            _net_base_fee(order)
         if order.status == OrderStatus.OPEN:
             log.error(
                 "could not confirm order %s (%s %s %.8f); it may still execute — check the "
@@ -151,3 +153,18 @@ class LiveBroker(Broker):
         except ExchangeError as exc:
             log.warning("fetch_order failed for %s: %s", order_id, exc)
             return last
+
+
+def _net_base_fee(order: Order) -> None:
+    """Book a fee the venue took in the base currency as what it really was.
+
+    On a buy, the coin received is ``filled - base_fee``, so that is the size the
+    position must have for its closing sell to go through. The fee's value in quote at
+    the fill price joins ``fee``, which keeps the cash debit equal to what was spent:
+    ``price * (filled - base_fee) + price * base_fee == price * filled``.
+    """
+    price = order.average_price or 0.0
+    if order.side == OrderSide.BUY:
+        order.filled = max(order.filled - order.base_fee, 0.0)
+    order.fee += order.base_fee * price
+    order.base_fee = 0.0

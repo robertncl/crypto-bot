@@ -253,3 +253,53 @@ def test_engine_books_and_protects_a_fill_the_venue_only_acknowledged():
     venue.closes[-1] = 9.0  # -10%: the stop-loss now sees the position and exits it
     engine.run_once()
     assert not engine.portfolio.has_position("BTC/USDT")
+
+
+# -- fees charged in the base currency ----------------------------------------------
+
+
+def _filled_with_base_fee(side, *, average_price=100.0):
+    class _Adapter(_FakeAdapter):
+        def create_order(self, request):
+            return Order(
+                symbol=request.symbol, side=request.side, amount=request.amount,
+                type=request.type, status=OrderStatus.FILLED, filled=request.amount,
+                average_price=average_price, fee=0.05, base_fee=0.001,
+            )
+
+        def fetch_last_price(self, symbol):
+            return 50.0
+
+    return LiveBroker(_Adapter()).execute(
+        OrderRequest(symbol="BTC/USDT", side=side, amount=1.0)
+    )
+
+
+def test_a_buy_fee_taken_in_the_coin_shrinks_the_booked_position():
+    order = _filled_with_base_fee(OrderSide.BUY)
+    assert order.filled == pytest.approx(0.999)  # what the account actually received
+    assert order.fee == pytest.approx(0.05 + 0.001 * 100.0)  # quote part + coin part
+    assert order.base_fee == 0.0
+    # The cash debit the portfolio books still equals what was spent.
+    assert order.filled * order.average_price + order.fee == pytest.approx(100.0 + 0.05)
+
+
+def test_a_sell_fee_taken_in_the_coin_is_valued_in_quote():
+    order = _filled_with_base_fee(OrderSide.SELL)
+    assert order.filled == 1.0
+    assert order.fee == pytest.approx(0.05 + 0.1)
+
+
+def test_a_base_fee_is_valued_at_the_fallback_price_when_the_venue_omits_one():
+    order = _filled_with_base_fee(OrderSide.BUY, average_price=None)
+    assert order.average_price == 50.0
+    assert order.fee == pytest.approx(0.05 + 0.001 * 50.0)
+
+
+def test_the_booked_buy_can_be_closed_in_full_by_the_portfolio():
+    from crypto_bot.core.portfolio import Portfolio
+
+    portfolio = Portfolio(cash=1000.0)
+    portfolio.apply_fill(_filled_with_base_fee(OrderSide.BUY))
+    assert portfolio.positions["BTC/USDT"].amount == pytest.approx(0.999)
+    assert portfolio.cash == pytest.approx(1000.0 - 100.0 - 0.05)

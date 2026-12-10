@@ -356,3 +356,78 @@ def test_on_fill_reports_only_fills_the_portfolio_booked():
     )
     assert good.is_filled and refused.is_filled
     assert booked == [good]
+
+
+# -- dust left by a full close --------------------------------------------------------
+
+
+class _SteppedExchange(FakeExchange):
+    """A venue that trades in steps of 0.01 and truncates orders to them."""
+
+    def tradable_amount(self, symbol, amount):
+        steps = int(amount / 0.01 + 1e-9)
+        return steps * 0.01
+
+
+def _engine_holding(exchange, amount):
+    engine = _engine(exchange, _config())
+    engine._last_prices["BTC/USDT"] = 10.0
+    engine.portfolio.apply_fill(
+        PaperBroker(lambda s: 10.0, fee_rate=0.0, slippage_pct=0.0).execute(
+            OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=amount)
+        )
+    )
+    return engine
+
+
+def test_full_close_writes_off_a_remnant_below_the_venue_step(caplog):
+    engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.2345)
+
+    class _TruncatingBroker:
+        def execute(self, request):  # the venue fills only whole steps
+            order = PaperBroker(lambda s: 10.0, fee_rate=0.0, slippage_pct=0.0).execute(
+                OrderRequest(symbol=request.symbol, side=request.side,
+                             amount=int(request.amount / 0.01) * 0.01)
+            )
+            return order
+
+    engine.broker = _TruncatingBroker()
+    with caplog.at_level("INFO"):
+        engine._close_position("BTC/USDT", "test")
+    assert "BTC/USDT" not in engine.portfolio.positions
+    assert "wrote off" in caplog.text
+
+
+def test_a_failed_close_is_never_written_off():
+    engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.2345)
+
+    class _FailingBroker:
+        def execute(self, request):
+            from crypto_bot.exchanges.base import ExchangeError
+
+            raise ExchangeError("insufficient balance")
+
+    engine.broker = _FailingBroker()
+    engine._close_position("BTC/USDT", "test")
+    assert engine.portfolio.positions["BTC/USDT"].amount == pytest.approx(1.2345)
+
+
+def test_a_partial_close_keeps_the_rest_of_the_position():
+    engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.0)
+    engine._close_position("BTC/USDT", "scale out", fraction=0.5)
+    assert engine.portfolio.positions["BTC/USDT"].amount == pytest.approx(0.5)
+
+
+def test_a_tradable_remnant_after_a_full_close_stays_on_the_books():
+    engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.0)
+
+    class _HalfFillBroker:
+        def execute(self, request):  # e.g. a partial fill, then cancelled
+            return PaperBroker(lambda s: 10.0, fee_rate=0.0, slippage_pct=0.0).execute(
+                OrderRequest(symbol=request.symbol, side=request.side,
+                             amount=request.amount / 2)
+            )
+
+    engine.broker = _HalfFillBroker()
+    engine._close_position("BTC/USDT", "test")
+    assert engine.portfolio.positions["BTC/USDT"].amount == pytest.approx(0.5)

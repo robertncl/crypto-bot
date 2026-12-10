@@ -77,5 +77,13 @@ class ExchangeAdapter(ABC):
         """
         return None
 
+    def tradable_amount(self, symbol: str, amount: float) -> float:
+        """``amount`` as the venue would accept it in one order; 0.0 if it is too small.
+
+        The default (paper fakes, backtest replay) has no precision rules, so every
+        amount is tradable as-is.
+        """
+        return amount
+
     def close(self) -> None:  # noqa: B027 - intentional no-op default; ccxt adapter overrides
         """Release any underlying resources. Safe to call multiple times (default: no-op)."""

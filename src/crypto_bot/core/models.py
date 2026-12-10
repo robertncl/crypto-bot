@@ -145,10 +145,14 @@ class Order:
     status: OrderStatus
     filled: float = 0.0
     average_price: float | None = None
-    fee: float = 0.0
+    fee: float = 0.0  # in the quote currency
     id: str | None = None
     timestamp: int = field(default_factory=lambda: int(time.time() * 1000))
     info: dict = field(default_factory=dict)
+    # Part of the fee the venue charged in the *base* currency (Binance and Bybit spot
+    # take a buy's fee out of the coin received). Not yet in ``fee``: the live broker
+    # converts it once the fill price is known, and nets it out of ``filled``.
+    base_fee: float = 0.0
 
     @property
     def is_filled(self) -> bool:
