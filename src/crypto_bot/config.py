@@ -7,6 +7,7 @@ raises :class:`ConfigError` with an actionable message.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -194,8 +195,8 @@ def _build_config(raw: dict) -> BotConfig:
     exchange_raw = _require_mapping(raw, "exchange")
     exchange = ExchangeConfig(
         name=str(_require(exchange_raw, "name", "exchange.name")).lower(),
-        sandbox=bool(exchange_raw.get("sandbox", False)),
-        options=dict(exchange_raw.get("options") or {}),
+        sandbox=_bool(exchange_raw, "sandbox", False, "exchange.sandbox"),
+        options=_optional_mapping(exchange_raw, "options", "exchange.options"),
     )
 
     symbols = raw.get("symbols") or []
@@ -218,13 +219,13 @@ def _build_config(raw: dict) -> BotConfig:
     derivatives = _build_derivatives(raw.get("derivatives") or {})
 
     timeframe = str(raw.get("timeframe", "1h"))
-    signal_on_close = bool(raw.get("signal_on_close", False))
+    signal_on_close = _bool(raw, "signal_on_close", False, "signal_on_close")
     if signal_on_close:
         try:  # the engine needs the candle length to tell a forming candle from a closed one
             timeframe_to_ms(timeframe)
         except ValueError as exc:
             raise ConfigError(f"signal_on_close: {exc}") from exc
-    poll_seconds = int(raw.get("poll_seconds", 60))
+    poll_seconds = _int(raw, "poll_seconds", 60, "poll_seconds")
     if poll_seconds <= 0:
         raise ConfigError("poll_seconds must be a positive integer")
 
@@ -284,11 +285,17 @@ def _describe_levels() -> str:
 
 
 def _build_derivatives(raw: dict) -> DerivativesConfig:
+    def num(key: str, default: float) -> float:
+        return _float(raw, key, default, f"derivatives.{key}")
+
+    def flag(key: str) -> bool:
+        return _bool(raw, key, False, f"derivatives.{key}")
+
     cfg = DerivativesConfig(
-        allow_shorts=bool(raw.get("allow_shorts", False)),
-        funding_interval_hours=float(raw.get("funding_interval_hours", 8.0)),
-        funding_rate=float(raw.get("funding_rate", 0.0)),
-        allow_exchange_leverage=bool(raw.get("allow_exchange_leverage", False)),
+        allow_shorts=flag("allow_shorts"),
+        funding_interval_hours=num("funding_interval_hours", 8.0),
+        funding_rate=num("funding_rate", 0.0),
+        allow_exchange_leverage=flag("allow_exchange_leverage"),
     )
     if cfg.funding_interval_hours <= 0:
         raise ConfigError("derivatives.funding_interval_hours must be positive")
@@ -303,21 +310,27 @@ def _build_derivatives(raw: dict) -> DerivativesConfig:
 
 
 def _build_risk(raw: dict) -> RiskConfig:
+    def num(key: str, default: float) -> float:
+        return _float(raw, key, default, f"risk.{key}")
+
+    def whole(key: str, default: int) -> int:
+        return _int(raw, key, default, f"risk.{key}")
+
     risk = RiskConfig(
-        position_pct=float(raw.get("position_pct", 0.10)),
-        max_open_positions=int(raw.get("max_open_positions", 3)),
-        stop_loss_pct=float(raw.get("stop_loss_pct", 0.05)),
-        take_profit_pct=float(raw.get("take_profit_pct", 0.15)),
-        trailing_stop_pct=float(raw.get("trailing_stop_pct", 0.0)),
-        max_drawdown_pct=float(raw.get("max_drawdown_pct", 0.25)),
-        allow_averaging_in=bool(raw.get("allow_averaging_in", False)),
-        max_position_pct=float(raw.get("max_position_pct", 0.0)),
-        atr_period=int(raw.get("atr_period", 14)),
-        atr_stop_mult=float(raw.get("atr_stop_mult", 0.0)),
-        atr_trailing_mult=float(raw.get("atr_trailing_mult", 0.0)),
-        risk_per_trade_pct=float(raw.get("risk_per_trade_pct", 0.0)),
-        trend_filter_period=int(raw.get("trend_filter_period", 0)),
-        drawdown_cooldown_days=float(raw.get("drawdown_cooldown_days", 0.0)),
+        position_pct=num("position_pct", 0.10),
+        max_open_positions=whole("max_open_positions", 3),
+        stop_loss_pct=num("stop_loss_pct", 0.05),
+        take_profit_pct=num("take_profit_pct", 0.15),
+        trailing_stop_pct=num("trailing_stop_pct", 0.0),
+        max_drawdown_pct=num("max_drawdown_pct", 0.25),
+        allow_averaging_in=_bool(raw, "allow_averaging_in", False, "risk.allow_averaging_in"),
+        max_position_pct=num("max_position_pct", 0.0),
+        atr_period=whole("atr_period", 14),
+        atr_stop_mult=num("atr_stop_mult", 0.0),
+        atr_trailing_mult=num("atr_trailing_mult", 0.0),
+        risk_per_trade_pct=num("risk_per_trade_pct", 0.0),
+        trend_filter_period=whole("trend_filter_period", 0),
+        drawdown_cooldown_days=num("drawdown_cooldown_days", 0.0),
     )
     if not 0 < risk.position_pct <= 1:
         raise ConfigError("risk.position_pct must be in (0, 1]")
@@ -359,10 +372,10 @@ def _build_risk(raw: dict) -> RiskConfig:
 
 def _build_paper(raw: dict) -> PaperConfig:
     paper = PaperConfig(
-        starting_cash=float(raw.get("starting_cash", 10_000.0)),
+        starting_cash=_float(raw, "starting_cash", 10_000.0, "paper.starting_cash"),
         quote_currency=str(raw.get("quote_currency", "USDT")).upper(),
-        fee_rate=float(raw.get("fee_rate", 0.001)),
-        slippage_pct=float(raw.get("slippage_pct", 0.0005)),
+        fee_rate=_float(raw, "fee_rate", 0.001, "paper.fee_rate"),
+        slippage_pct=_float(raw, "slippage_pct", 0.0005, "paper.slippage_pct"),
     )
     if paper.starting_cash <= 0:
         raise ConfigError("paper.starting_cash must be positive")
@@ -378,6 +391,61 @@ def _build_logging(raw: dict) -> LoggingConfig:
         raise ConfigError(f"logging.level must be one of {sorted(valid)}")
     file = raw.get("file")
     return LoggingConfig(level=level, file=str(file) if file else None)
+
+
+# Strings YAML users write for booleans. Plain ``bool()`` would read any non-empty string
+# as True, so a quoted "false" or "no" would silently switch a safety setting *on*.
+_TRUE_STRINGS = {"true", "yes", "on", "1"}
+_FALSE_STRINGS = {"false", "no", "off", "0"}
+
+
+def _bool(raw: dict, key: str, default: bool, label: str) -> bool:
+    value = raw.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_STRINGS:
+            return True
+        if text in _FALSE_STRINGS:
+            return False
+    raise ConfigError(f"{label} must be true or false, got {value!r}")
+
+
+def _float(raw: dict, key: str, default: float, label: str) -> float:
+    """A finite number. NaN and infinity are refused: every range check compares
+    false against NaN, so ``.nan`` would sail past them and switch the limit off."""
+    value = raw.get(key, default)
+    if isinstance(value, bool):  # bool is an int subclass; `true` is not a number
+        raise ConfigError(f"{label} must be a number, got {value!r}")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{label} must be a number, got {value!r}") from None
+    if not math.isfinite(number):
+        raise ConfigError(f"{label} must be a finite number, got {value!r}")
+    return number
+
+
+def _int(raw: dict, key: str, default: int, label: str) -> int:
+    """A whole number (``3`` or ``3.0``, but not ``2.7``, which would silently truncate)."""
+    number = _float(raw, key, default, label)
+    if not number.is_integer():
+        raise ConfigError(f"{label} must be a whole number, got {raw.get(key)!r}")
+    return int(number)
+
+
+def _optional_mapping(raw: dict, key: str, label: str) -> dict:
+    value = raw.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{label} must be a mapping, got {type(value).__name__}")
+    return dict(value)
 
 
 def _require(mapping: dict, key: str, label: str | None = None):
