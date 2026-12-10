@@ -232,3 +232,96 @@ def test_signal_on_close_parses_and_needs_a_known_timeframe(tmp_path):
     raw = VALID.replace("timeframe: 1h", "timeframe: 1fortnight") + "signal_on_close: true\n"
     with pytest.raises(ConfigError, match="signal_on_close: unsupported timeframe"):
         load_config(_write(tmp_path, raw))
+
+
+# -- strict value parsing ------------------------------------------------------
+# Range checks compare false against NaN, and bool() reads any non-empty string as
+# True, so loose parsing let a typo switch a safety limit off (or a flag on).
+
+
+@pytest.mark.parametrize(
+    "section,line,match",
+    [
+        ("risk", "max_drawdown_pct: .nan", "risk.max_drawdown_pct must be a finite number"),
+        ("risk", "stop_loss_pct: .nan", "risk.stop_loss_pct must be a finite number"),
+        ("risk", "risk_per_trade_pct: .nan", "risk.risk_per_trade_pct must be a finite"),
+        ("risk", "atr_period: .inf", "risk.atr_period must be a finite number"),
+        ("paper", "slippage_pct: .inf", "paper.slippage_pct must be a finite number"),
+        ("paper", "fee_rate: .nan", "paper.fee_rate must be a finite number"),
+    ],
+)
+def test_non_finite_numbers_are_rejected(tmp_path, section, line, match):
+    raw = VALID.replace(f"{section}:\n", f"{section}:\n  {line}\n")
+    with pytest.raises(ConfigError, match=match):
+        load_config(_write(tmp_path, raw))
+
+
+def test_non_finite_derivatives_numbers_are_rejected(tmp_path):
+    raw = VALID + "derivatives:\n  funding_interval_hours: .inf\n"
+    with pytest.raises(ConfigError, match="funding_interval_hours must be a finite"):
+        load_config(_write(tmp_path, raw))
+
+
+@pytest.mark.parametrize(
+    "line,match",
+    [
+        ("stop_loss_pct: five", "risk.stop_loss_pct must be a number, got 'five'"),
+        ("stop_loss_pct: true", "risk.stop_loss_pct must be a number, got True"),
+        ("stop_loss_pct: null", "risk.stop_loss_pct must be a number, got None"),
+        ("atr_period: 2.7", "risk.atr_period must be a whole number"),
+    ],
+)
+def test_malformed_numbers_raise_a_config_error_not_a_traceback(tmp_path, line, match):
+    raw = VALID.replace("risk:\n", f"risk:\n  {line}\n")
+    with pytest.raises(ConfigError, match=match):
+        load_config(_write(tmp_path, raw))
+
+
+def test_whole_numbers_written_as_floats_or_strings_are_accepted(tmp_path):
+    raw = VALID.replace("  max_open_positions: 4\n", "  max_open_positions: 4.0\n")
+    raw = raw.replace("poll_seconds: 30", "poll_seconds: '45'")
+    cfg = load_config(_write(tmp_path, raw))
+    assert cfg.risk.max_open_positions == 4
+    assert cfg.poll_seconds == 45
+
+
+@pytest.mark.parametrize("text", ['"false"', '"no"', '"off"', '"0"', "false", "0", "FALSE"])
+def test_quoted_false_does_not_switch_a_safety_flag_on(tmp_path, text):
+    raw = VALID + (
+        "derivatives:\n"
+        f"  allow_shorts: {text}\n"
+        f"  allow_exchange_leverage: {text}\n"
+    )
+    cfg = load_config(_write(tmp_path, raw))
+    assert cfg.derivatives.allow_shorts is False
+    assert cfg.derivatives.allow_exchange_leverage is False
+
+
+@pytest.mark.parametrize("text", ['"true"', '"yes"', '"on"', "true", "1", "Yes"])
+def test_boolean_strings_that_mean_true_are_accepted(tmp_path, text):
+    raw = VALID.replace("  max_open_positions: 4\n", f"  allow_averaging_in: {text}\n")
+    assert load_config(_write(tmp_path, raw)).risk.allow_averaging_in is True
+
+
+@pytest.mark.parametrize("text", ['"maybe"', "2", "[]", "0.5"])
+def test_unrecognised_boolean_values_are_rejected(tmp_path, text):
+    raw = VALID.replace("  sandbox: false\n", f"  sandbox: {text}\n")
+    with pytest.raises(ConfigError, match="exchange.sandbox must be true or false"):
+        load_config(_write(tmp_path, raw))
+
+
+def test_empty_boolean_keeps_the_default(tmp_path):
+    raw = VALID + "signal_on_close:\n"
+    assert load_config(_write(tmp_path, raw)).signal_on_close is False
+
+
+def test_exchange_options_must_be_a_mapping(tmp_path):
+    raw = VALID.replace("  sandbox: false\n", "  sandbox: false\n  options: [spot]\n")
+    with pytest.raises(ConfigError, match="exchange.options must be a mapping"):
+        load_config(_write(tmp_path, raw))
+
+
+def test_infinite_starting_cash_is_rejected(tmp_path):
+    raw = VALID.replace("  starting_cash: 5000\n", "  starting_cash: .inf\n")
+    with pytest.raises(ConfigError, match="paper.starting_cash must be a finite number"):
+        load_config(_write(tmp_path, raw))
