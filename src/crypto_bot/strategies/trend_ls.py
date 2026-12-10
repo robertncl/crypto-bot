@@ -75,9 +75,13 @@ class TrendLongShort(Strategy):
         if strength is None or strength < self.adx_threshold:
             return HOLD  # ranging: stand aside rather than buy the chop
 
-        # `[-2]` is the channel as of the previous bar, excluding the breaking bar.
-        channel_high = highest(highs, self.lookback)[-2]
-        channel_low = lowest(lows, self.lookback)[-2]
+        # `[-2]` is the channel as of the previous bar, excluding the breaking bar. A
+        # rolling extreme has no memory beyond its window, so only the last `lookback + 1`
+        # bars matter: slicing to them gives identical values for a fraction of the work
+        # (ADX and the EMA above are recursive and do need the whole window).
+        tail = self.lookback + 1
+        channel_high = highest(highs[-tail:], self.lookback)[-2]
+        channel_low = lowest(lows[-tail:], self.lookback)[-2]
         if channel_high is None or channel_low is None:
             return HOLD
 

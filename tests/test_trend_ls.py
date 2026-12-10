@@ -96,3 +96,60 @@ def test_hold_when_channel_not_yet_defined(monkeypatch):
     strategy = TrendLongShort(params)
     candles = _ohlc([float(i) for i in range(1, strategy.warmup + 1)])
     assert strategy.generate(candles).type == SignalType.HOLD
+
+
+def test_channel_from_the_tail_matches_the_full_window_bit_for_bit():
+    # generate() feeds highest/lowest only the last lookback+1 bars. That is exact only
+    # because a rolling extreme has no memory beyond its window; pin it down.
+    import random
+
+    from crypto_bot.indicators.ta import highest, lowest
+
+    rnd = random.Random(7)
+    for _ in range(300):
+        n = rnd.randint(2, 260)
+        values = [rnd.choice([rnd.uniform(1, 100), 50.0]) for _ in range(n)]
+        lookback = rnd.randint(1, n - 1)
+        tail = values[-(lookback + 1):]
+        assert highest(tail, lookback)[-2] == highest(values, lookback)[-2]
+        assert lowest(tail, lookback)[-2] == lowest(values, lookback)[-2]
+
+
+def test_signals_match_a_full_window_reference_on_random_walks():
+    import random
+
+    from crypto_bot.indicators.ta import adx, ema, highest, lowest
+
+    def reference(strategy, candles):
+        highs = [c.high for c in candles]
+        lows = [c.low for c in candles]
+        closes = [c.close for c in candles]
+        strength = adx(highs, lows, closes, strategy.adx_period)[-1]
+        if strength is None or strength < strategy.adx_threshold:
+            return SignalType.HOLD
+        hi = highest(highs, strategy.lookback)[-2]
+        lo = lowest(lows, strategy.lookback)[-2]
+        regime = ema(closes, strategy.trend_period)[-1] if strategy.trend_period else None
+        if closes[-1] > hi and (regime is None or closes[-1] > regime):
+            return SignalType.BUY
+        if closes[-1] < lo and (regime is None or closes[-1] < regime):
+            return SignalType.SELL
+        return SignalType.HOLD
+
+    rnd = random.Random(11)
+    checked = 0
+    for params in ({"lookback": 20, "adx_threshold": 10, "trend_period": 50},
+                   {"lookback": 5, "adx_threshold": 0, "trend_period": 0},
+                   {"lookback": 55, "adx_period": 7, "adx_threshold": 15}):
+        strategy = TrendLongShort(params)
+        price, candles = 100.0, []
+        for i in range(400):
+            o = price
+            price *= 1 + rnd.gauss(0, 0.02)
+            candles.append(Candle(i * 60_000, o, max(o, price) * 1.003,
+                                  min(o, price) * 0.997, price, 1.0))
+            window = candles[-200:]
+            if len(window) >= strategy.warmup:
+                assert strategy.generate(window).type == reference(strategy, window)
+                checked += 1
+    assert checked > 900
