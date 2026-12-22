@@ -284,3 +284,41 @@ def test_signal_freshness_allows_at_least_three_polls():
     # three polls keeps a normally-polling bot from missing every candle.
     minutely = _engine(venue, _Scripted(), signal_on_close=True, timeframe="1m")
     assert minutely._max_signal_age_ms == 180_000
+
+
+# -- light polls between candle closes ------------------------------------------------
+def test_polls_between_closes_fetch_only_the_latest_candles():
+    venue = _Venue(_candles([100.0 + i for i in range(250)]))
+    strategy = _Scripted()
+    engine = _closed_engine(venue, strategy, now_ms=249 * HOUR + 60_000)
+    for _ in range(3):
+        engine.run_once()
+    assert venue.limits == [201, 2, 2] and len(strategy.seen) == 1
+
+    # The next candle completes: a full window again, and one new decision on it.
+    venue.candles = _candles([100.0 + i for i in range(251)])
+    engine._clock = lambda: (250 * HOUR + 60_000) / 1000
+    engine.run_once()
+    assert venue.limits == [201, 2, 2, 201]
+    assert len(strategy.seen) == 2 and len(strategy.seen[1]) == 200
+
+
+def test_a_light_poll_that_finds_a_new_candle_fetches_the_full_window():
+    # The clock ticks past the close between the check and the reply.
+    venue = _Venue(_candles([100.0 + i for i in range(250)]))
+    strategy = _Scripted()
+    engine = _closed_engine(venue, strategy, now_ms=249 * HOUR + 60_000)
+    engine.run_once()
+    ticks = iter([(250 * HOUR - 1) / 1000])
+    engine._clock = lambda: next(ticks, (250 * HOUR + 1) / 1000)
+    engine.run_once()
+    assert venue.limits == [201, 2, 201]
+    assert len(strategy.seen) == 2 and len(strategy.seen[1]) == 200
+
+
+def test_without_signal_on_close_every_poll_fetches_the_full_window():
+    venue = _Venue(_candles([100.0] * 250))
+    engine = _engine(venue, _Scripted())
+    engine.run_once()
+    engine.run_once()
+    assert venue.limits == [200, 200]

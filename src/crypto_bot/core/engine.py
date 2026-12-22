@@ -142,9 +142,7 @@ class Engine:
             # One symbol the venue cannot serve (halted, delisted, a timeout) must not
             # abort the cycle: the stops on every other open position still have to run.
             try:
-                candles = self.exchange.fetch_candles(
-                    symbol, self.config.timeframe, limit=self._candle_limit
-                )
+                candles = self._poll_candles(symbol)
             except ExchangeError as exc:
                 failure = exc
                 self.log.error(
@@ -280,6 +278,24 @@ class Engine:
             self.log.info("cycle complete | %s", self.portfolio.snapshot(self._last_prices))
 
     # -- helpers ---------------------------------------------------------------
+    def _poll_candles(self, symbol: str) -> list:
+        """The candles this poll needs: the full window, or just the newest two.
+
+        With ``signal_on_close`` the strategy runs once per completed candle, so between
+        closes only the latest price (for the stops) is used and downloading the whole
+        window again is waste. Whether a new candle has completed is judged from the reply
+        itself, so a decision is never made on the short one.
+        """
+        acted_on = self._signal_bar.get(symbol) if self._signal_on_close else None
+        if acted_on is not None and self._clock() * 1000 < acted_on + 2 * self._tf_ms:
+            recent = self.exchange.fetch_candles(symbol, self.config.timeframe, limit=2)
+            completed = self._completed(recent)
+            if completed and completed[-1].timestamp == acted_on:
+                return recent
+        return self.exchange.fetch_candles(
+            symbol, self.config.timeframe, limit=self._candle_limit
+        )
+
     def _completed(self, candles: list) -> list:
         """``candles`` without a still-forming last candle (its period has not ended)."""
         if candles and candles[-1].timestamp + self._tf_ms > self._clock() * 1000:
