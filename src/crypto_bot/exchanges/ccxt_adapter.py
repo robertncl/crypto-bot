@@ -8,7 +8,7 @@ imported) so the rest of the bot — and its unit tests — run without the depe
 from __future__ import annotations
 
 from crypto_bot.core.models import Candle, Order, OrderRequest, OrderStatus, OrderType
-from crypto_bot.exchanges.base import ExchangeAdapter, ExchangeError
+from crypto_bot.exchanges.base import ExchangeAdapter, ExchangeError, OrderOutcomeUnknown
 
 try:
     import ccxt
@@ -28,6 +28,12 @@ _CCXT_STATUS = {
     "rejected": OrderStatus.REJECTED,
     "expired": OrderStatus.CANCELED,
 }
+
+# Failures of create_order after which the order may nevertheless be live: the request (or
+# only its reply) was lost. The exceptions are network-class errors that ccxt raises for
+# an explicit refusal, where nothing was placed.
+_OUTCOME_UNKNOWN = (ccxt.NetworkError, ccxt.BadResponse)
+_REFUSED = (ccxt.DDoSProtection, ccxt.RateLimitExceeded, ccxt.InvalidNonce, ccxt.OnMaintenance)
 
 
 class CCXTAdapter(ExchangeAdapter):
@@ -138,10 +144,17 @@ class CCXTAdapter(ExchangeAdapter):
                 price,
             )
         except ccxt.BaseError as exc:
-            raise ExchangeError(
+            unknown = isinstance(exc, _OUTCOME_UNKNOWN) and not isinstance(exc, _REFUSED)
+            error = OrderOutcomeUnknown if unknown else ExchangeError
+            raise error(
                 f"create_order failed for {request.symbol} on {self.name}: {exc}"
             ) from exc
-        return self._parse_order(raw, request)
+        try:
+            return self._parse_order(raw, request)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise OrderOutcomeUnknown(
+                f"unreadable order response for {request.symbol} on {self.name}: {exc}"
+            ) from exc
 
     def fetch_leverage(self, symbol: str) -> float | None:
         """Highest of the long/short leverage the account has set for ``symbol``.
