@@ -487,3 +487,17 @@ def test_backtest_fetches_warm_up_history_and_trades_only_the_requested_window(
     import re
 
     assert re.search(r"\((47|48) bars of 1h\)", capsys.readouterr().out)
+
+
+def test_an_exchange_error_is_one_redacted_line_not_a_traceback(monkeypatch, capsys):
+    import crypto_bot.cli as cli
+    from crypto_bot.exchanges.base import ExchangeError
+
+    def _boom(_args):
+        raise ExchangeError("fetch_balance failed: GET https://x/account?signature=deadbeef")
+
+    monkeypatch.setattr(cli, "_cmd_strategies", _boom)
+    assert cli.main(["strategies"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("exchange error: fetch_balance failed")
+    assert "deadbeef" not in err and "Traceback" not in err
