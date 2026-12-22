@@ -153,3 +153,16 @@ def test_signals_match_a_full_window_reference_on_random_walks():
                 assert strategy.generate(window).type == reference(strategy, window)
                 checked += 1
     assert checked > 900
+
+
+def test_a_bar_inside_the_channel_never_pays_for_adx_or_the_ema(monkeypatch):
+    import crypto_bot.strategies.trend_ls as mod
+
+    def _unexpected(*args):
+        raise AssertionError("computed for a bar that did not break the channel")
+
+    monkeypatch.setattr(mod, "adx", _unexpected)
+    monkeypatch.setattr(mod, "ema", _unexpected)
+    strategy = TrendLongShort({"lookback": 5, "adx_period": 3, "trend_period": 10})
+    candles = _ohlc([100.0, 104.0, 96.0] * 10 + [100.0])
+    assert strategy.generate(candles).type == SignalType.HOLD
