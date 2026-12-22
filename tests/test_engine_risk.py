@@ -252,6 +252,18 @@ def test_signal_on_close_skips_when_only_a_forming_candle_exists():
     assert strategy.seen == [] and not engine.portfolio.positions
 
 
+def test_closes_are_marked_reduce_only_and_entries_are_not():
+    venue = _Venue(_candles([100.0] * 5))
+    strategy = _Scripted(BUY)
+    engine = _engine(venue, strategy, shorts=True)
+    requests, execute = [], engine.broker.execute
+    engine.broker.execute = lambda request: (requests.append(request), execute(request))[1]
+    engine.run_once()
+    strategy.signal = SELL  # stop-and-reverse: close the long, then open a short
+    engine.run_once()
+    assert [r.reduce_only for r in requests] == [False, True, False]
+
+
 def test_default_engine_still_evaluates_the_forming_candle_every_poll():
     strategy = _Scripted()
     engine = _engine(_Venue(_candles([100.0, 101.0, 150.0])), strategy)

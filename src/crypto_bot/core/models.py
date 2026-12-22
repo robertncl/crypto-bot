@@ -132,6 +132,9 @@ class OrderRequest:
     type: OrderType = OrderType.MARKET
     price: float | None = None  # required for LIMIT orders
     reason: str = ""
+    # Closes (part of) a position. On derivatives the venue is told so, and will then
+    # shrink or refuse the order rather than let it open a position the other way.
+    reduce_only: bool = False
 
 
 @dataclass

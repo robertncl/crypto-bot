@@ -252,6 +252,29 @@ def test_create_order_uses_the_limit_price_only_for_limit_orders(fake_venue):
     assert order.average_price == 42.0  # FakeClient echoes back whatever price it got
 
 
+@pytest.mark.parametrize("symbol, reduce_only, expected", [
+    ("BTC/USDT:USDT", True, ({"reduceOnly": True},)),
+    ("BTC/USDT:USDT", False, ()),
+    ("BTC/USDT", True, ()),  # spot venues reject the parameter
+    ("UNKNOWN/USDT", True, ()),
+])
+def test_only_contract_closes_are_sent_reduce_only(
+    fake_venue, monkeypatch, symbol, reduce_only, expected
+):
+    sent = []
+
+    def _create(self, symbol, type_, side, amount, price, *params):
+        sent.append(params)
+        return {"status": "closed", "filled": amount, "average": 100.0}
+
+    monkeypatch.setattr(FakeClient, "create_order", _create)
+    adapter = CCXTAdapter(fake_venue, api_key="k", secret="s")
+    adapter.client.markets = {"BTC/USDT:USDT": {"contract": True}, "BTC/USDT": {"contract": False}}
+    adapter.create_order(OrderRequest(
+        symbol=symbol, side=OrderSide.SELL, amount=1.0, reduce_only=reduce_only))
+    assert sent == [expected]
+
+
 def test_cancel_order_wraps_ccxt_errors(fake_venue, monkeypatch):
     adapter = CCXTAdapter(fake_venue)
     adapter.cancel_order("id1", "BTC/USDT")  # no exception on the happy path
