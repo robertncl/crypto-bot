@@ -324,3 +324,16 @@ def test_cooldown_needs_a_clock():
     rm.update_equity(1000.0)
     rm.update_equity(700.0)
     assert rm.is_halted(700.0)
+
+
+@pytest.mark.parametrize("setting", ["atr_stop_mult", "atr_trailing_mult"])
+@pytest.mark.parametrize("unknown", [None, 0.0])
+def test_an_atr_stop_without_a_known_atr_blocks_the_entry(setting, unknown):
+    rm = _rm(**{setting: 3.0})
+    decision = rm.size_entry(
+        equity=1000, price=100, open_positions=0, has_position=False, atr=unknown
+    )
+    assert not decision.approved and "ATR" in decision.reason
+    assert rm.size_entry(
+        equity=1000, price=100, open_positions=0, has_position=False, atr=2.0
+    ).approved
