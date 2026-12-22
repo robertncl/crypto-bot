@@ -431,3 +431,49 @@ def test_a_tradable_remnant_after_a_full_close_stays_on_the_books():
     engine.broker = _HalfFillBroker()
     engine._close_position("BTC/USDT", "test")
     assert engine.portfolio.positions["BTC/USDT"].amount == pytest.approx(0.5)
+
+
+# -- one symbol failing must not disable the others' stops ----------------------------
+class _PartlyDownExchange(FakeExchange):
+    def __init__(self, closes):
+        super().__init__(closes)
+        self.down: set[str] = set()
+
+    def fetch_candles(self, symbol, timeframe, limit=200):
+        from crypto_bot.exchanges.base import ExchangeError
+
+        if symbol in self.down:
+            raise ExchangeError(f"{symbol} is halted")
+        return super().fetch_candles(symbol, timeframe, limit)
+
+
+def _two_symbol_engine():
+    exchange = _PartlyDownExchange([10, 9, 8, 7, 6, 5, 7, 10])  # BUY at 10
+    config = _config(stop_loss_pct=0.05, position_pct=0.4)
+    config.symbols = ["AAA/USDT", "BTC/USDT"]
+    engine = _engine(exchange, config)
+    engine.run_once()
+    assert set(engine.portfolio.positions) == {"AAA/USDT", "BTC/USDT"}
+    exchange.set_closes([10, 10, 10, 10, 10, 10, 10, 9])  # -10%: through both stops
+    return engine, exchange
+
+
+def test_a_failing_symbol_does_not_stop_other_positions_being_protected(caplog):
+    engine, exchange = _two_symbol_engine()
+    exchange.down = {"AAA/USDT"}  # listed first, so it used to abort the cycle
+    engine.run_once()
+    assert set(engine.portfolio.positions) == {"AAA/USDT"}
+    assert "no data for AAA/USDT this cycle; its stops were NOT checked" in caplog.text
+
+    exchange.down = set()  # back online: its own stop fires on the next poll
+    engine.run_once()
+    assert engine.portfolio.positions == {}
+
+
+def test_a_cycle_with_no_data_at_all_still_raises():
+    from crypto_bot.exchanges.base import ExchangeError
+
+    engine, exchange = _two_symbol_engine()
+    exchange.down = {"AAA/USDT", "BTC/USDT"}
+    with pytest.raises(ExchangeError, match="halted"):
+        engine.run_once()

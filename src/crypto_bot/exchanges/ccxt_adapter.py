@@ -86,7 +86,10 @@ class CCXTAdapter(ExchangeAdapter):
             rows = self.client.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit, since=since)
         except ccxt.BaseError as exc:
             raise ExchangeError(f"fetch_ohlcv failed for {symbol} on {self.name}: {exc}") from exc
-        return [Candle.from_ccxt(row) for row in rows]
+        try:
+            return [Candle.from_ccxt(row) for row in rows]
+        except (TypeError, ValueError) as exc:  # e.g. a null price in a halted market's row
+            raise ExchangeError(f"malformed candle for {symbol} on {self.name}: {exc}") from exc
 
     def fetch_last_price(self, symbol: str) -> float:
         try:

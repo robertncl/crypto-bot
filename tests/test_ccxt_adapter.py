@@ -144,6 +144,13 @@ def test_fetch_candles_wraps_ccxt_errors(fake_venue, monkeypatch):
         adapter.fetch_candles("BTC/USDT", "1h")
 
 
+def test_a_malformed_candle_row_is_an_exchange_error(fake_venue, monkeypatch):
+    rows = [[1_700_000_000_000, None, 11.0, 9.0, 10.5, 100.0]]
+    monkeypatch.setattr(FakeClient, "fetch_ohlcv", lambda self, *a, **k: rows)
+    with pytest.raises(ExchangeError, match="malformed candle for BTC/USDT"):
+        CCXTAdapter(fake_venue).fetch_candles("BTC/USDT", "1h")
+
+
 def test_fetch_last_price_prefers_last_then_close(fake_venue, monkeypatch):
     adapter = CCXTAdapter(fake_venue)
     assert adapter.fetch_last_price("BTC/USDT") == 123.45
