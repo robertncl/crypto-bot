@@ -115,7 +115,7 @@ class LiveBroker(Broker):
         # Market orders should fill immediately; if the venue didn't echo an average
         # price, fall back to the last trade so the portfolio can be booked.
         if order.is_filled and order.average_price is None:
-            order.average_price = self.exchange.fetch_last_price(request.symbol)
+            order.average_price = self._fallback_price(request)
         if order.filled == 0 and order.is_filled:
             order.filled = order.amount
         if order.is_filled and order.base_fee:
@@ -127,6 +127,20 @@ class LiveBroker(Broker):
                 order.id, request.side.value, request.symbol, request.amount,
             )
         return order
+
+    def _fallback_price(self, request: OrderRequest) -> float:
+        """Price for a fill reported without one. The order has executed, so a failed
+        lookup must not lose it: fall back to the price the decision was made at."""
+        try:
+            return self.exchange.fetch_last_price(request.symbol)
+        except ExchangeError as exc:
+            if request.price is None:
+                raise
+            log.warning(
+                "no fill price for %s (%s); booking it at the last seen price %s",
+                request.symbol, exc, request.price,
+            )
+            return request.price
 
     def _confirm(self, order: Order, request: OrderRequest) -> Order:
         """Poll an acknowledged order until final; cancel the remainder at the deadline."""

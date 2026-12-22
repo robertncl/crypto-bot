@@ -54,8 +54,12 @@ class Portfolio:
             total += pos.value(price)
         return total
 
-    def apply_fill(self, order: Order) -> None:
+    def apply_fill(self, order: Order, *, settled: bool = False) -> None:
         """Update cash/positions/PnL from a filled order. Raises on insufficient funds.
+
+        ``settled`` marks a fill that has already happened on a real exchange. Refusing it
+        would not undo the trade, only hide it from the stops, so it is booked even if it
+        overdraws cash (slippage beyond the sizing buffer) or closes a hair more than held.
 
         A fill either *increases* exposure in the direction it implies (BUY with no short
         open, SELL with shorts enabled) or *reduces* the opposite-side position it meets
@@ -71,14 +75,18 @@ class Portfolio:
 
         if order.side == OrderSide.BUY:
             if pos is not None and pos.is_short:
-                self._reduce(pos, amount, price, order.fee)
+                self._reduce(pos, amount, price, order.fee, settled)
             else:
-                self._increase(order.symbol, amount, price, order.fee, PositionSide.LONG)
+                self._increase(
+                    order.symbol, amount, price, order.fee, PositionSide.LONG, settled
+                )
         else:  # SELL
             if pos is not None and not pos.is_short:
-                self._reduce(pos, amount, price, order.fee)
+                self._reduce(pos, amount, price, order.fee, settled)
             elif pos is not None or self.allow_shorts:
-                self._increase(order.symbol, amount, price, order.fee, PositionSide.SHORT)
+                self._increase(
+                    order.symbol, amount, price, order.fee, PositionSide.SHORT, settled
+                )
             else:
                 raise ValueError(
                     f"cannot sell {amount} {self.base_of(order.symbol)}; only 0.0 held "
@@ -88,12 +96,13 @@ class Portfolio:
         self.fees_paid += order.fee
 
     def _increase(
-        self, symbol: str, amount: float, price: float, fee: float, side: PositionSide
+        self, symbol: str, amount: float, price: float, fee: float, side: PositionSide,
+        settled: bool = False,
     ) -> None:
         """Open a new position or add to one already on this side."""
         margin = price * amount
         total_debit = margin + fee
-        if total_debit > self.cash + 1e-9:
+        if not settled and total_debit > self.cash + 1e-9:
             raise ValueError(
                 f"insufficient cash: need {total_debit:.2f} {self.quote_currency}, "
                 f"have {self.cash:.2f}"
@@ -118,9 +127,11 @@ class Portfolio:
         pos.peak_price = max(pos.peak_price, price)
         pos.trough_price = min(pos.trough_price, price) if pos.trough_price > 0 else price
 
-    def _reduce(self, pos: Position, amount: float, price: float, fee: float) -> None:
+    def _reduce(
+        self, pos: Position, amount: float, price: float, fee: float, settled: bool = False
+    ) -> None:
         """Close (or partially close) a position, releasing its margin and booking PnL."""
-        if amount > pos.amount + 1e-9:
+        if not settled and amount > pos.amount + 1e-9:
             verb = "cover" if pos.is_short else "sell"
             raise ValueError(
                 f"cannot {verb} {amount} {self.base_of(pos.symbol)}; only {pos.amount} held"

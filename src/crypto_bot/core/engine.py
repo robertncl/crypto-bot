@@ -383,6 +383,10 @@ class Engine:
 
     def _submit(self, request: OrderRequest) -> Order | None:
         assert self.broker is not None, "engine has no broker configured"
+        if request.price is None:
+            # Reference only (a market order never sends it): what a live fill is booked
+            # at if the venue reports no price and cannot be asked for one.
+            request.price = self._last_prices.get(request.symbol)
         try:
             order = self.broker.execute(request)
         except ExchangeError as exc:
@@ -397,10 +401,17 @@ class Engine:
             return order
 
         try:
-            self.portfolio.apply_fill(order)
+            # A real fill is a fact, not a proposal: never let the ledger refuse it.
+            self.portfolio.apply_fill(order, settled=not self.broker.is_paper)
         except ValueError as exc:
             self.log.warning("fill rejected by portfolio: %s", exc)
             return order
+        if self.portfolio.cash < 0:
+            self.log.warning(
+                "cash is overdrawn by %.2f %s after this fill (more slippage or fees than "
+                "the sizing buffer allows); no new entries until it recovers",
+                -self.portfolio.cash, self.portfolio.quote_currency,
+            )
         if self.on_fill is not None:
             self.on_fill(order)
 
