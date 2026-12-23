@@ -138,6 +138,9 @@ class CCXTAdapter(ExchangeAdapter):
                 f"cannot place a live order on {self.name} without API credentials"
             )
         price = request.price if request.type == OrderType.LIMIT else None
+        # Spot venues have no positions and reject the flag, so only contracts get it.
+        flags = [{"reduceOnly": True}] if request.reduce_only and self._is_contract(
+            request.symbol) else []
         try:
             raw = self.client.create_order(
                 request.symbol,
@@ -145,6 +148,7 @@ class CCXTAdapter(ExchangeAdapter):
                 request.side.value,
                 request.amount,
                 price,
+                *flags,
             )
         except ccxt.BaseError as exc:
             unknown = isinstance(exc, _OUTCOME_UNKNOWN) and not isinstance(exc, _REFUSED)
@@ -158,6 +162,10 @@ class CCXTAdapter(ExchangeAdapter):
             raise OrderOutcomeUnknown(
                 f"unreadable order response for {request.symbol} on {self.name}: {exc}"
             ) from exc
+
+    def _is_contract(self, symbol: str) -> bool:
+        market = (getattr(self.client, "markets", None) or {}).get(symbol) or {}
+        return bool(market.get("contract"))
 
     def fetch_leverage(self, symbol: str) -> float | None:
         """Highest of the long/short leverage the account has set for ``symbol``.

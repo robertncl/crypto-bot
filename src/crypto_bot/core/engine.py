@@ -388,6 +388,7 @@ class Engine:
             side=side,
             amount=amount,
             reason=reason if fraction >= 1.0 else f"{reason} [{fraction:.0%} of position]",
+            reduce_only=True,
         )
         self._submit(request)
         if fraction >= 1.0:
