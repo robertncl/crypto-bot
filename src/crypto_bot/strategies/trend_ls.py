@@ -66,24 +66,28 @@ class TrendLongShort(Strategy):
         if len(candles) < self.warmup:
             return HOLD
 
+        # Cheapest filter first. All three must agree before anything is traded, so the
+        # order cannot change a signal, only its cost: most bars stay inside the channel
+        # and return here, without the ADX and EMA passes over the whole window.
+        #
+        # `[-2]` is the channel as of the previous bar, excluding the breaking bar. A
+        # rolling extreme has no memory beyond its window, so only the last `lookback + 1`
+        # bars matter (ADX and the EMA are recursive and do need the whole window).
+        tail = candles[-(self.lookback + 1) :]
+        close = tail[-1].close
+        channel_high = highest([c.high for c in tail], self.lookback)[-2]
+        channel_low = lowest([c.low for c in tail], self.lookback)[-2]
+        if channel_high is None or channel_low is None:
+            return HOLD
+        if channel_low <= close <= channel_high:
+            return HOLD  # no break
+
         highs = [c.high for c in candles]
         lows = [c.low for c in candles]
         closes = [c.close for c in candles]
-        close = closes[-1]
-
         strength = adx(highs, lows, closes, self.adx_period)[-1]
         if strength is None or strength < self.adx_threshold:
             return HOLD  # ranging: stand aside rather than buy the chop
-
-        # `[-2]` is the channel as of the previous bar, excluding the breaking bar. A
-        # rolling extreme has no memory beyond its window, so only the last `lookback + 1`
-        # bars matter: slicing to them gives identical values for a fraction of the work
-        # (ADX and the EMA above are recursive and do need the whole window).
-        tail = self.lookback + 1
-        channel_high = highest(highs[-tail:], self.lookback)[-2]
-        channel_low = lowest(lows[-tail:], self.lookback)[-2]
-        if channel_high is None or channel_low is None:
-            return HOLD
 
         regime = self._regime(closes)
 
