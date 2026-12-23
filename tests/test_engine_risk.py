@@ -97,6 +97,70 @@ BUY = Signal(SignalType.BUY, "go")
 SELL = Signal(SignalType.SELL, "go")
 
 
+# -- orders whose outcome was never learned -------------------------------------------
+class _FlakyBroker:
+    """Runs ``fail`` in place of the first order, then fills normally."""
+
+    is_paper = False
+
+    def __init__(self, inner, fail):
+        self.inner, self.fail, self.requests = inner, fail, []
+
+    def execute(self, request):
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            return self.fail(request)
+        return self.inner.execute(request)
+
+
+def _lost_reply(request):
+    from crypto_bot.exchanges.base import OrderOutcomeUnknown
+
+    raise OrderOutcomeUnknown("timed out")
+
+
+def _still_open(request):
+    from crypto_bot.core.models import Order, OrderStatus
+
+    return Order(request.symbol, request.side, request.amount, request.type, OrderStatus.OPEN)
+
+
+def _refused(request):
+    from crypto_bot.exchanges.base import ExchangeError
+
+    raise ExchangeError("insufficient funds")
+
+
+@pytest.mark.parametrize("fail", [_lost_reply, _still_open])
+def test_an_unconfirmed_entry_is_not_repeated(fail, caplog):
+    engine = _engine(_Venue(_candles([100.0] * 5)), _Scripted(BUY))
+    engine.broker = broker = _FlakyBroker(engine.broker, fail)
+    for _ in range(3):
+        engine.run_once()
+    assert len(broker.requests) == 1  # it used to buy again on every poll
+    assert "entry skipped: an earlier order was never confirmed" in caplog.text
+
+
+def test_a_refused_entry_may_be_retried():
+    engine = _engine(_Venue(_candles([100.0] * 5)), _Scripted(BUY))
+    engine.broker = _FlakyBroker(engine.broker, _refused)
+    engine.run_once()
+    engine.run_once()
+    assert engine.portfolio.has_position("BTC/USDT")
+
+
+def test_an_unconfirmed_exit_is_still_retried():
+    venue = _Venue(_candles([100.0] * 5))
+    engine = _engine(venue, _Scripted(BUY), stop_loss_pct=0.05)
+    engine.run_once()
+    engine.broker = broker = _FlakyBroker(engine.broker, _lost_reply)
+    venue.candles = _candles([100.0] * 4 + [90.0])
+    engine.run_once()
+    assert engine.portfolio.has_position("BTC/USDT")
+    engine.run_once()
+    assert not engine.portfolio.positions and len(broker.requests) == 2
+
+
 # -- trend filter -------------------------------------------------------------------
 def test_trend_filter_blocks_longs_below_the_average_and_allows_them_above():
     falling = _candles([200.0 - i for i in range(60)])  # last close far below its average

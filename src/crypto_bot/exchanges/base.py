@@ -11,6 +11,11 @@ class ExchangeError(Exception):
     """Raised for any exchange-side failure (network, auth, bad symbol, ...)."""
 
 
+class OrderOutcomeUnknown(ExchangeError):
+    """An order was sent but its outcome was never learned: it may or may not have
+    executed. Unlike a plain :class:`ExchangeError`, it is not safe to simply try again."""
+
+
 class ExchangeAdapter(ABC):
     """Adapter over a single exchange.
 

@@ -250,6 +250,40 @@ def test_create_order_wraps_ccxt_errors(fake_venue, monkeypatch):
         adapter.create_order(request)
 
 
+@pytest.mark.parametrize("error, unknown", [
+    (ccxt.RequestTimeout, True),  # the reply was lost; the order may be live
+    (ccxt.NetworkError, True),
+    (ccxt.ExchangeNotAvailable, True),  # a 5xx says nothing about the order
+    (ccxt.BadResponse, True),
+    (ccxt.RateLimitExceeded, False),  # refused before it was placed
+    (ccxt.DDoSProtection, False),
+    (ccxt.InvalidNonce, False),
+    (ccxt.OnMaintenance, False),
+    (ccxt.InsufficientFunds, False),
+    (ccxt.InvalidOrder, False),
+])
+def test_create_order_tells_a_lost_reply_from_a_refusal(fake_venue, monkeypatch, error, unknown):
+    from crypto_bot.exchanges.base import OrderOutcomeUnknown
+
+    def _boom(self, *args):
+        raise error("boom")
+
+    monkeypatch.setattr(FakeClient, "create_order", _boom)
+    adapter = CCXTAdapter(fake_venue, api_key="k", secret="s")
+    with pytest.raises(ExchangeError, match="create_order failed") as caught:
+        adapter.create_order(OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=1.0))
+    assert isinstance(caught.value, OrderOutcomeUnknown) is unknown
+
+
+def test_an_unreadable_order_response_has_an_unknown_outcome(fake_venue, monkeypatch):
+    from crypto_bot.exchanges.base import OrderOutcomeUnknown
+
+    monkeypatch.setattr(FakeClient, "create_order", lambda self, *a: {"filled": "garbage"})
+    adapter = CCXTAdapter(fake_venue, api_key="k", secret="s")
+    with pytest.raises(OrderOutcomeUnknown, match="unreadable order response"):
+        adapter.create_order(OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=1.0))
+
+
 def test_create_order_uses_the_limit_price_only_for_limit_orders(fake_venue):
     adapter = CCXTAdapter(fake_venue, api_key="k", secret="s")
     request = OrderRequest(

@@ -24,12 +24,13 @@ from crypto_bot.core.models import (
     Order,
     OrderRequest,
     OrderSide,
+    OrderStatus,
     PositionSide,
     SignalType,
 )
 from crypto_bot.core.portfolio import Portfolio
 from crypto_bot.core.timeframes import timeframe_to_ms
-from crypto_bot.exchanges.base import ExchangeAdapter, ExchangeError
+from crypto_bot.exchanges.base import ExchangeAdapter, ExchangeError, OrderOutcomeUnknown
 from crypto_bot.exchanges.factory import build_exchange
 from crypto_bot.indicators.ta import atr
 from crypto_bot.logging_setup import LOGGER_NAME
@@ -88,6 +89,10 @@ class Engine:
             )
         self._signal_bar: dict[str, int] = {}  # last completed candle acted on, per symbol
         self._clock: Callable[[], float] = time.time
+        # Symbols with an order whose outcome was never confirmed. The account may hold a
+        # position the ledger does not know of, so nothing more is opened in them until
+        # the bot is restarted; exits of positions it does know keep working.
+        self._unreconciled: set[str] = set()
         self._running = False
         self._allow_shorts = config.derivatives.allow_shorts
         # Never shorted even with allow_shorts (live spot markets, see build_engine).
@@ -241,6 +246,12 @@ class Engine:
             if symbol in exited_this_cycle:
                 continue  # don't re-enter a symbol we just stopped out of this cycle
             if halted:
+                continue
+            if symbol in self._unreconciled:
+                self.log.warning(
+                    "%s entry skipped: an earlier order was never confirmed. Check the "
+                    "exchange, then restart the bot", symbol,
+                )
                 continue
 
             side = PositionSide.SHORT if wants_short else PositionSide.LONG
@@ -406,11 +417,21 @@ class Engine:
             request.price = self._last_prices.get(request.symbol)
         try:
             order = self.broker.execute(request)
+        except OrderOutcomeUnknown as exc:
+            self._unreconciled.add(request.symbol)
+            self.log.error(
+                "order outcome UNKNOWN (%s %s %.8f): %s. It may have executed: check the "
+                "exchange. No new %s entries until the bot is restarted",
+                request.side.value, request.symbol, request.amount, exc, request.symbol,
+            )
+            return None
         except ExchangeError as exc:
             self.log.error("order failed (%s %s): %s", request.side.value, request.symbol, exc)
             return None
 
         if not order.is_filled:
+            if order.status == OrderStatus.OPEN:  # the broker gave up confirming it
+                self._unreconciled.add(request.symbol)
             self.log.warning(
                 "order not filled (%s %s): status=%s", request.side.value, request.symbol,
                 order.status.value,
