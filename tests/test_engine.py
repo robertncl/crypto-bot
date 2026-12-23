@@ -271,6 +271,8 @@ def test_submit_logs_and_returns_none_on_an_exchange_error():
     engine = _engine(exchange, config)
 
     class BoomBroker:
+        is_paper = True
+
         def execute(self, request):
             raise ExchangeError("rejected by venue")
 
@@ -287,6 +289,8 @@ def test_submit_warns_and_returns_the_order_when_not_filled():
     engine = _engine(exchange, config)
 
     class OpenOrderBroker:
+        is_paper = True
+
         def execute(self, request):
             return Order(
                 symbol=request.symbol, side=OrderSide.BUY, amount=request.amount,
@@ -384,6 +388,8 @@ def test_full_close_writes_off_a_remnant_below_the_venue_step(caplog):
     engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.2345)
 
     class _TruncatingBroker:
+        is_paper = True
+
         def execute(self, request):  # the venue fills only whole steps
             order = PaperBroker(lambda s: 10.0, fee_rate=0.0, slippage_pct=0.0).execute(
                 OrderRequest(symbol=request.symbol, side=request.side,
@@ -422,6 +428,8 @@ def test_a_tradable_remnant_after_a_full_close_stays_on_the_books():
     engine = _engine_holding(_SteppedExchange([10.0] * 5), 1.0)
 
     class _HalfFillBroker:
+        is_paper = True
+
         def execute(self, request):  # e.g. a partial fill, then cancelled
             return PaperBroker(lambda s: 10.0, fee_rate=0.0, slippage_pct=0.0).execute(
                 OrderRequest(symbol=request.symbol, side=request.side,

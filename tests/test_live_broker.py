@@ -303,3 +303,73 @@ def test_the_booked_buy_can_be_closed_in_full_by_the_portfolio():
     portfolio.apply_fill(_filled_with_base_fee(OrderSide.BUY))
     assert portfolio.positions["BTC/USDT"].amount == pytest.approx(0.999)
     assert portfolio.cash == pytest.approx(1000.0 - 100.0 - 0.05)
+
+
+# -- a real fill always reaches the ledger ------------------------------------------
+
+
+class _NoPriceVenue(_FakeAdapter):
+    """Reports the fill without a price, and its ticker endpoint is down."""
+
+    def create_order(self, request):
+        return _order(request, OrderStatus.FILLED, filled=request.amount)
+
+    def fetch_last_price(self, symbol):
+        raise ExchangeError("ticker unavailable")
+
+
+def test_a_fill_is_booked_at_the_decision_price_when_no_price_can_be_fetched(caplog):
+    request = OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=2.0, price=98.0)
+    order = _broker(_NoPriceVenue()).execute(request)
+    assert order.is_filled and order.average_price == 98.0
+    assert "booking it at the last seen price" in caplog.text
+
+
+def test_a_fill_with_no_price_anywhere_is_an_error():
+    with pytest.raises(ExchangeError, match="ticker unavailable"):
+        _broker(_NoPriceVenue()).execute(
+            OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=2.0)
+        )
+
+
+def _live_engine(adapter, cash):
+    from crypto_bot.config import (
+        BotConfig,
+        ExchangeConfig,
+        LoggingConfig,
+        PaperConfig,
+        RiskConfig,
+        StrategyConfig,
+    )
+    from crypto_bot.core.engine import Engine
+    from crypto_bot.core.portfolio import Portfolio
+    from crypto_bot.risk.manager import RiskManager
+    from crypto_bot.strategies.dca import DCA
+
+    config = BotConfig(
+        mode="live", exchange=ExchangeConfig(name="fake"), symbols=["BTC/USDT"],
+        timeframe="1h", poll_seconds=60, strategy=StrategyConfig(name="dca"),
+        risk=RiskConfig(), paper=PaperConfig(), logging=LoggingConfig(level="ERROR"),
+    )
+    return Engine(config, adapter, DCA(), RiskManager(config.risk), Portfolio(cash=cash),
+                  broker=_broker(adapter))
+
+
+def test_engine_tracks_a_live_fill_that_slipped_past_available_cash(caplog):
+    # 9.9 of 1000 USDT at 100, filled 3% worse: costs 1019.70. The coin is ours either way.
+    class _Slipped(_FakeAdapter):
+        def create_order(self, request):
+            return _order(request, OrderStatus.FILLED, filled=request.amount, price=103.0)
+
+    engine = _live_engine(_Slipped(), cash=1000.0)
+    engine._submit(OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=9.9))
+    assert engine.portfolio.positions["BTC/USDT"].amount == 9.9  # so stops protect it
+    assert engine.portfolio.cash == pytest.approx(-19.7)
+    assert "cash is overdrawn by 19.70" in caplog.text
+
+
+def test_engine_tracks_a_live_fill_whose_price_is_unknown():
+    engine = _live_engine(_NoPriceVenue(), cash=1000.0)
+    engine._last_prices["BTC/USDT"] = 100.0
+    engine._submit(OrderRequest(symbol="BTC/USDT", side=OrderSide.BUY, amount=2.0))
+    assert engine.portfolio.positions["BTC/USDT"].entry_price == 100.0

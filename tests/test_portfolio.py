@@ -146,3 +146,19 @@ def test_partial_sell_leaves_the_rest_of_the_position_open():
     assert p.realized_pnl == pytest.approx(10.0)
     assert p.cash == pytest.approx(910.0)  # 100 margin released + 10 profit
     assert p.equity({"BTC/USDT": 110.0}) == pytest.approx(1020.0)
+
+
+def test_a_settled_fill_is_booked_even_if_it_overdraws_cash():
+    pf = Portfolio(cash=100.0)
+    pf.apply_fill(_fill("BTC/USDT", OrderSide.BUY, 1.0, 103.0, fee=0.1), settled=True)
+    assert pf.positions["BTC/USDT"].amount == 1.0
+    assert pf.cash == pytest.approx(-3.1)
+    assert pf.equity({"BTC/USDT": 103.0}) == pytest.approx(99.9)
+
+
+def test_a_settled_fill_closing_slightly_more_than_held_flattens_the_position():
+    pf = Portfolio(cash=1000.0)
+    pf.apply_fill(_fill("BTC/USDT", OrderSide.BUY, 1.0, 100.0))
+    pf.apply_fill(_fill("BTC/USDT", OrderSide.SELL, 1.001, 110.0), settled=True)
+    assert pf.positions == {}
+    assert pf.realized_pnl == pytest.approx(10.0)
