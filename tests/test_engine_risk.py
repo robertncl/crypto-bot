@@ -261,6 +261,19 @@ def test_atr_unknown_with_too_little_history_blocks_risk_based_entries():
 
 
 # -- signal_on_close ------------------------------------------------------------------
+def test_a_position_is_never_opened_without_its_configured_atr_stop():
+    # 5 candles cannot give a 14-period ATR. Entering anyway used to leave the position
+    # with no stop at all, for good.
+    venue = _Venue(_candles([100.0] * 5))
+    engine = _engine(venue, _Scripted(BUY), atr_stop_mult=3.0)
+    engine.run_once()
+    assert not engine.portfolio.positions
+
+    venue.candles = _candles([100.0] * 30)
+    engine.run_once()
+    assert engine.portfolio.positions["BTC/USDT"].atr > 0
+
+
 def _closed_engine(venue, strategy, now_ms, **risk):
     engine = _engine(venue, strategy, signal_on_close=True, **risk)
     engine._clock = lambda: now_ms / 1000

@@ -97,8 +97,9 @@ class RiskManager:
 
         With ``risk_per_trade_pct`` set, the stake is sized from volatility instead: the
         notional at which a stop-out ``atr_stop_mult`` ATRs away loses that fraction of
-        equity, capped at ``position_pct``. ``atr`` is the symbol's current ATR; without
-        it the entry is declined rather than sized blind.
+        equity, capped at ``position_pct``. ``atr`` is the symbol's current ATR; if any
+        ATR setting is on and it is unknown, the entry is declined rather than opened
+        without the stop it was configured to have.
 
         ``cash`` is the quote balance available to pay for the entry. The stake never
         exceeds it (less a small buffer for fees): positions are sized on *equity*, which
@@ -119,10 +120,14 @@ class RiskManager:
                 False, reason=f"max_open_positions ({self.cfg.max_open_positions}) reached"
             )
 
+        # ATR stops are anchored to the ATR at entry; a position opened without one would
+        # carry no such stop for its whole life, however the config reads.
+        needs_atr = self.cfg.atr_stop_mult > 0 or self.cfg.atr_trailing_mult > 0
+        if needs_atr and (not atr or atr <= 0):
+            return RiskDecision(False, reason="volatility (ATR) not yet known")
+
         notional = equity * self.cfg.position_pct
         if self.cfg.risk_per_trade_pct > 0:
-            if not atr or atr <= 0:
-                return RiskDecision(False, reason="volatility (ATR) not yet known")
             stop_distance_pct = self.cfg.atr_stop_mult * atr / price
             notional = min(notional, equity * self.cfg.risk_per_trade_pct / stop_distance_pct)
         if has_position and self.cfg.max_position_pct > 0:
