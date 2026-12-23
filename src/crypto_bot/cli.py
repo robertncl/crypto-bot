@@ -29,7 +29,8 @@ import time
 from crypto_bot import __version__
 from crypto_bot.catalog import PROFILES_DIR, bot_path, load_catalog
 from crypto_bot.config import RISK_LEVELS, ConfigError, load_config
-from crypto_bot.logging_setup import setup_logging
+from crypto_bot.exchanges.base import ExchangeError
+from crypto_bot.logging_setup import redact, setup_logging
 
 DEFAULT_CONFIG = "config/config.yaml"
 
@@ -56,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
+    except ExchangeError as exc:
+        # Not a traceback: its chained ccxt errors spell out signed request URLs.
+        print(f"exchange error: {redact(str(exc))}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         return 130
 
