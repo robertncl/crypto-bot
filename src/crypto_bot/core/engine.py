@@ -137,15 +137,29 @@ class Engine:
         """Execute exactly one decision cycle across all symbols."""
         # 1. Refresh data and cache the latest prices.
         candles_by_symbol = {}
+        failure: ExchangeError | None = None
         for symbol in self.config.symbols:
-            candles = self.exchange.fetch_candles(
-                symbol, self.config.timeframe, limit=self._candle_limit
-            )
+            # One symbol the venue cannot serve (halted, delisted, a timeout) must not
+            # abort the cycle: the stops on every other open position still have to run.
+            try:
+                candles = self.exchange.fetch_candles(
+                    symbol, self.config.timeframe, limit=self._candle_limit
+                )
+            except ExchangeError as exc:
+                failure = exc
+                self.log.error(
+                    "no data for %s this cycle%s: %s", symbol,
+                    "; its stops were NOT checked" if self.portfolio.has_position(symbol) else "",
+                    exc,
+                )
+                continue
             if not candles:
                 self.log.warning("no candles returned for %s; skipping", symbol)
                 continue
             candles_by_symbol[symbol] = candles
             self._last_prices[symbol] = candles[-1].close
+        if failure is not None and not candles_by_symbol:
+            raise failure  # nothing to work with: the venue itself is unreachable
 
         # 2. Mark to market and update the kill-switch.
         equity = self.portfolio.equity(self._last_prices)
