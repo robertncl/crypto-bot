@@ -90,6 +90,9 @@ class Engine:
         self._clock: Callable[[], float] = time.time
         self._running = False
         self._allow_shorts = config.derivatives.allow_shorts
+        # Never shorted even with allow_shorts (live spot markets, see build_engine).
+        # Selling spot the bot does not hold would sell the account owner's own coins.
+        self.no_short_symbols: set[str] = set()
         # Timestamp (ms) of the last funding settlement, so accrual happens once per
         # interval rather than once per poll.
         self._last_funding_ts: int | None = None
@@ -233,8 +236,8 @@ class Engine:
             if signal.reduce_only:
                 continue  # scale-out only: never opens, adds to, or reverses a position
             wants_short = signal.type == SignalType.SELL
-            if wants_short and not self._allow_shorts:
-                continue  # spot mode: a SELL is purely an exit
+            if wants_short and (not self._allow_shorts or symbol in self.no_short_symbols):
+                continue  # spot: a SELL is purely an exit
             if symbol in exited_this_cycle:
                 continue  # don't re-enter a symbol we just stopped out of this cycle
             if halted:
@@ -442,6 +445,7 @@ def build_engine(config: BotConfig, logger: logging.Logger | None = None) -> Eng
     risk = RiskManager(config.risk)
 
     if config.is_live:
+        _check_live_markets(config, exchange, markets)
         _check_exchange_leverage(config, exchange, markets, log)
         balances = exchange.fetch_balance()
         cash = balances.get(config.paper.quote_currency, 0.0)
@@ -467,6 +471,15 @@ def build_engine(config: BotConfig, logger: logging.Logger | None = None) -> Eng
         broker = None  # set below, needs the engine's price cache
 
     engine = Engine(config, exchange, strategy, risk, portfolio, broker=broker, logger=log)
+    if config.is_live and config.derivatives.allow_shorts:
+        engine.no_short_symbols = {
+            s for s in config.symbols if not (markets.get(s) or {}).get("contract")
+        }
+        if engine.no_short_symbols:
+            log.warning(
+                "allow_shorts is on, but these are spot markets and will not be shorted: %s",
+                ", ".join(sorted(engine.no_short_symbols)),
+            )
 
     if not config.is_live:
         engine.broker = PaperBroker(
@@ -475,6 +488,44 @@ def build_engine(config: BotConfig, logger: logging.Logger | None = None) -> Eng
             slippage_pct=config.paper.slippage_pct,
         )
     return engine
+
+
+def _check_live_markets(config: BotConfig, exchange: ExchangeAdapter, markets: dict) -> None:
+    """Refuse live markets whose orders would not mean what the bot thinks they mean.
+
+    The ledger holds one cash currency and counts every position in base coins at a price
+    in that currency. Two kinds of market break this, and both mis-size *real* orders:
+
+    * one priced or settled in another currency — equity in USDT would be divided by a
+      price in BTC;
+    * a contract worth anything but one coin — ccxt takes contract orders in *contracts*,
+      so "1000 DOGE" on a venue with 1000-DOGE contracts buys a million.
+    """
+    cash = config.paper.quote_currency
+    problems: list[str] = []
+    for symbol in config.symbols:
+        market = markets.get(symbol) or {}
+        pair, _, settle = symbol.partition(":")
+        currencies = {
+            market.get("quote") or pair.split("/")[1],
+            market.get("settle") or settle or cash,
+        }
+        if currencies != {cash}:
+            problems.append(
+                f"{symbol} is priced or settled in {', '.join(sorted(currencies - {cash}))}, "
+                f"but the bot's cash is {cash} (paper.quote_currency)"
+            )
+        size = market.get("contractSize")
+        if market.get("contract") and size is not None and float(size) != 1.0:
+            problems.append(
+                f"one {symbol} contract is {float(size):g} coins, but the bot sizes orders "
+                "in coins"
+            )
+    if problems:
+        raise ExchangeError(
+            f"refusing to trade live on {exchange.name}, order sizes would be wrong: "
+            + "; ".join(problems)
+        )
 
 
 def _check_exchange_leverage(

@@ -25,8 +25,13 @@ derivatives:
 
 Note the symbol format. Perp markets on ccxt carry a settlement suffix
 (`BTC/USDT:USDT`); the plain `BTC/USDT` is the spot pair and **cannot be shorted**.
-Setting `allow_shorts: true` against a spot symbol will produce short signals your venue
-will reject in live mode.
+In live mode the bot never shorts a spot symbol, even with `allow_shorts: true`: a SELL
+there only closes what the bot bought. Otherwise it could sell coins you already own.
+
+Live mode also refuses to start on a market whose orders it would mis-size: one priced or
+settled in a currency other than `paper.quote_currency` (coin-margined contracts, for
+example), or one whose contract is not worth exactly 1 coin. Binance and Bybit USDT perps
+qualify. Many OKX and Gate perps do not (an OKX BTC contract is 0.01 BTC).
 
 ## What changes when shorts are on
 
